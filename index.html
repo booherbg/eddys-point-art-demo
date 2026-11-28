@@ -54,6 +54,18 @@
   #card .cardrows { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   #card .stat.thought { margin-top: 4px; font-weight: 400; }
   #card .btn { align-self: flex-start; min-height: 32px; padding: 4px 12px; flex-direction: row; }
+  #stall { position: fixed; left: 8px; top: calc(var(--top-h) + 6px); box-sizing: border-box; width: min(300px, calc(100vw - 16px)); padding: 8px; display: flex; flex-direction: column; gap: 6px;
+           background: #2a1c3e; color: #f4efe6; border: 2px solid #14101c; border-radius: 4px; font: 600 13px/1.25 ui-monospace, Menlo, monospace; z-index: 4; }
+  #stall .cardtitle { font-weight: 700; font-size: 15px; }
+  #stall .cardrows, #stall .wlist { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  #stall .wrow { display: flex; align-items: center; gap: 8px; }
+  #stall .wname { flex: 0 0 auto; min-width: 70px; white-space: nowrap; }
+  #stall .wbar { flex: 1 1 auto; height: 8px; }
+  #stall .widle { flex: 0 0 34px; color: #cdbfe6; }
+  #stall .stat.thought { margin-top: 2px; font-weight: 400; }
+  #stall .tipline { color: #cdbfe6; font-weight: 400; min-height: 1.25em; }
+  #stall .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  #stall .btn { min-height: 32px; padding: 4px 12px; flex-direction: row; }
   #about { max-height: calc(100vh - var(--top-h) - var(--bottom-h) - 24px); max-height: calc(100dvh - var(--top-h) - var(--bottom-h) - 24px); overflow-y: auto; width: 340px; font-weight: 400; line-height: 1.4; gap: 10px; }
   #about h2 { margin: 0; font: 700 15px/1.3 ui-monospace, Menlo, monospace; }
   #about p { margin: 0; }
@@ -128,6 +140,7 @@
 <div id="tray" class="bar gone"></div>
 <div id="panel" class="gone"></div>
 <div id="card" class="gone"></div>
+<div id="stall" class="gone"></div>
 <div id="looks" class="gone"><div id="styles" class="group"></div><div id="lights" class="group"></div><div id="palettes" class="group"></div></div>
 <div id="about" class="gone"></div>
 <div id="bottom" class="bar"><div id="tools" class="group"></div></div>

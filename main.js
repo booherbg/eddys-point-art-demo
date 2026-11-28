@@ -23,6 +23,7 @@ import { fillAbout } from "./about.js";
 import { makePanel } from "./panel.js";
 import { drawPopups } from "./popups.js";
 import { makeCard, drawPortrait, PORTRAIT_ZOOM } from "./card.js";
+import { makeStallCard } from "./stall.js";
 import { makeWorkersPanel, snapshot, workerTaps, clearCache, due, SIZES_EVERY } from "./workers.js";
 
 const q = new URLSearchParams(location.search);
@@ -139,7 +140,8 @@ const end = (e) => {
   doubled = false;
   if (r?.tap) build(r.tap);
   // No tool held: a tap on a guest opens her card, a moment after the lift so a double tap (the zoom) opens none. The view never moves.
-  else if (r?.card && !wasDouble) cardWait = setTimeout(() => openCard(api.guestAt(r.card.x, r.card.y)), 330);
+  // A guest or a stall, whichever is drawn in front under the finger: its card has the bars, the crowd and Upgrade (stalls that serve Task 21).
+  else if (r?.card && !wasDouble) cardWait = setTimeout(() => openTapped(api.tapAt(r.card.x, r.card.y)), 330);
 };
 canvas.addEventListener("pointerup", end);
 canvas.addEventListener("pointercancel", (e) => {
@@ -414,8 +416,14 @@ let cardAt = -Infinity;
 const cardEl = document.getElementById("card");
 const card = makeCard(document, cardEl, { onClose: () => closeCard() });
 const portraitCtx = card.portrait.getContext("2d");
+/** The card of what a tap found: a guest's, or a stall's (stalls that serve Task 21). */
+function openTapped(t) {
+  if (t.guest !== undefined) openCard(t.guest);
+  else if (t.stall !== undefined) openStall(t.stall);
+}
 function openCard(id) {
   if (id < 0) return;
+  closeStall();
   cardId = id;
   cardAt = -Infinity;
   cardEl.classList.remove("gone");
@@ -442,6 +450,59 @@ function frameCard(t) {
     now: t,
   });
 }
+// ---- a stall's card (stalls that serve Task 21): its name, level, one bar a machine, the sales and the crowd, and Upgrade ----
+let stallId = -1;
+let stallAt = -Infinity;
+const stallEl = document.getElementById("stall");
+const stallCard = makeStallCard(document, stallEl, {
+  onClose: () => closeStall(),
+  onUpgrade: () => {
+    const v = api.upgradeStall(stallId);
+    flash = { line: v.line || "Upgraded", until: performance.now() + 1600, ok: v.ok };
+    stallAt = -Infinity;
+    frameStall(nowS());
+  },
+  onGrey: (why) => stallCard.say(why),
+});
+function openStall(id) {
+  if (id < 0) return;
+  closeCard();
+  stallId = id;
+  stallAt = -Infinity;
+  stallEl.classList.remove("gone");
+  frameStall(nowS());
+}
+function closeStall() {
+  stallId = -1;
+  stallEl.classList.add("gone");
+}
+/** The card's lines and its button four times a second, its bars every frame (they move with the clock); a stall that is removed shuts its card. */
+function frameStall(t) {
+  if (stallId < 0) return;
+  if (t - stallAt > 0.25) {
+    stallAt = t;
+    const lines = api.stallLines(stallId);
+    if (!lines.length) return closeStall();
+    stallCard.setLines(lines);
+    stallCard.setUpgrade(api.stallUpgrade(stallId));
+  }
+  stallCard.setBars(api.stallBars(stallId));
+}
+/** What a tap on art pixel (ax, ay) would find, for the shot scripts' aim: the guest, the stall (-1 for none). */
+lf.tapFinds = (ax, ay) => ({ guest: api.guestAt(ax, ay), stall: api.stallAt(ax, ay), taken: api.tapAt(ax, ay) });
+lf.stall = () => ({ open: stallId >= 0, id: stallId, words: stallId >= 0 ? stallCard.words() : [], bars: stallId >= 0 ? api.stallBars(stallId) : [] });
+/** Every stall in the park: its sprite's name, where it stands (art pixels), how many wait at its counter and its machines' fills: a read for the shot scripts' aim, never a way to build. */
+lf.stalls = () => {
+  const rec = api.drawList({ x: -4000, y: -1000, w: 8000, h: 4000 });
+  const out = [];
+  for (let o = 0; o + RECORD <= rec.length; o += RECORD) {
+    if (!/^stall_/.test(table.entries[rec[o]].name)) continue;
+    const id = api.stallAt(rec[o + 1], rec[o + 2] - 20);
+    const waiting = Number(api.stallLines(id).find((l) => l.startsWith("Waiting: "))?.slice(9));
+    out.push({ name: table.entries[rec[o]].name, x: rec[o + 1], y: rec[o + 2], id, waiting, bars: api.stallBars(id) });
+  }
+  return out;
+};
 lf.popups = () => api.popups();
 lf.card = () => ({ open: cardId >= 0, id: cardId, words: cardId >= 0 ? card.words() : [] });
 lf.guestOnScreen = () => {
@@ -616,6 +677,7 @@ function loop() {
   scene.frame(ctx, view, t, { zoom: screenZoom(camera.zoom, devicePixelRatio), detail });
   drawPopups(ctx, api.popups());
   frameCard(t);
+  frameStall(t);
   showSharpening(t);
   showBars(performance.now());
   workersPanel.frame(t);

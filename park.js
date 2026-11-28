@@ -98,6 +98,39 @@ export async function openPark(source, seed = 0) {
       const p = x.lf_guest_list(id);
       return new Int32Array(x.memory.buffer, p, x.lf_len() * 12).slice();
     },
+    /** What a tap with no tool held finds at art pixel (`ax`, `ay`): `{guest}`, `{stall}` (ids), or `{}`; the one drawn in front wins (`stall_card.rs`). */
+    tapAt(ax, ay) {
+      const t = x.lf_tap_at(Math.round(ax), Math.round(ay));
+      return t < 0 ? {} : t % 2 === 0 ? { guest: t / 2 } : { stall: (t - 1) / 2 };
+    },
+    /** The stall under art pixel (`ax`, `ay`): its id, or -1 for none (`stall_card.rs`). */
+    stallAt: (ax, ay) => x.lf_stall_at(Math.round(ax), Math.round(ay)),
+    /** Stall `id`'s card lines: its name, level, the sales and the crowd, a status last when it has one; [] when it is not in the park. */
+    stallLines(id) {
+      const t = text(x.lf_stall_rows(id), x.lf_stall_rows_len());
+      return t ? t.split("\n") : [];
+    },
+    /** Stall `id`'s machines, `{name, fill}` one a window: `fill` 0 to 1, or null for a machine with nothing on it (Idle). */
+    stallBars(id) {
+      const names = text(x.lf_stall_bar_names(id), x.lf_stall_bar_names_len());
+      const list = names ? names.split("\n") : [];
+      const p = x.lf_stall_fills(id);
+      const fills = new Int32Array(x.memory.buffer, p, x.lf_stall_fills_len());
+      return list.map((name, i) => ({ name, fill: fills[i] < 0 ? null : fills[i] / 1000 }));
+    },
+    /** Stall `id`'s upgrade: `{label, tip, grey}` (`grey` the refusal's sentence, or null when it can act), `{done}` once both are bought, or null. */
+    stallUpgrade(id) {
+      const t = text(x.lf_stall_upgrade(id), x.lf_stall_upgrade_len());
+      if (!t) return null;
+      const [kind, a, b, c] = t.split("\n");
+      return kind === "D" ? { done: a } : { label: a, tip: b, grey: c || null };
+    },
+    /** The tap on Upgrade: `{ok, line}`, the sim's own command (a refusal says why and changes nothing). */
+    upgradeStall(id) {
+      edits++;
+      const ok = x.lf_stall_do_upgrade(id) === 1;
+      return { ok, line: text(x.lf_verdict_line(), x.lf_verdict_line_len()) };
+    },
     /** The money popups now, `{x, y, age, gain, words}` (`popups.js`). */
     popups: () => readPopups(x, x.memory),
     /** Sends `n` guests up the road to the gate (`Park::send_guests`); how many set out. */
