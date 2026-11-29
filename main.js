@@ -69,7 +69,14 @@ const atlas = new GroundAtlases({
 const order = new Order({ boxes: table.boxes });
 // The picture cache's byte budget (Task 31, b582): 150 MB on every device (item 11), `?cache=<MB>` for another, `?cache=0` for none.
 const cap = cacheCap({ param: q.get("cache") });
-const sprites = new Sprites({ ask: (r) => pool.request(r), boxes: table.boxes, cap, style: look(), onEvict: (name, d, style) => order.forget(name, d, style), rowOf: (id) => api.wearRow(id), makeWorn: bitmapMaker(), drawNow: scratchPainter(document) });
+// The frame's split, counted and timed as it runs (b778, read by `crowd-run.mjs` through `__lf.split()`): the guests drawn from the scratch canvas
+// (a putImageData each), the worn pictures made and their bitmaps landed, the workers' landings, and the scene's own draw.
+const split = { frames: 0, scratchN: 0, scratchMs: 0, madeN: 0, landN: 0, landMs: 0, sceneMs: 0, popMs: 0, panelMs: 0 };
+const scratch = scratchPainter(document);
+const makeBitmap = bitmapMaker();
+const sprites = new Sprites({ ask: (r) => pool.request(r), boxes: table.boxes, cap, style: look(), onEvict: (name, d, style) => order.forget(name, d, style), rowOf: (id) => api.wearRow(id),
+  makeWorn: (rgba, w, h) => (split.madeN++, makeBitmap(rgba, w, h)),
+  drawNow: (rgba, w, h) => { const t = performance.now(); const c = scratch(rgba, w, h); split.scratchN++; split.scratchMs += performance.now() - t; return c; } });
 const pool = new Pool({
   module: forgeModule,
   count: workers,
@@ -78,7 +85,7 @@ const pool = new Pool({
   store,
   stamps,
   makeWorker: () => new Worker("pool-worker.js", { type: "module" }),
-  onDrawn: (r) => (sprites.landed(r, nowS()), clock.landed(nowS())),
+  onDrawn: (r) => { const t = performance.now(); sprites.landed(r, nowS()); clock.landed(nowS()); split.landN++; split.landMs += performance.now() - t; },
   onDropped: (d) => sprites.dropped(d),
   onError: (r) => (sprites.failed(r), console.log(`lf-failed ${r.name}: ${r.error || "no picture"}`)),
 });
@@ -188,6 +195,12 @@ const buildBar = makeBuildBar(document, document.getElementById("tools"), trayEl
   remove: () => ((tray = tapRemove(tray)), sync()),
   // Turn is grey with no ride held but stays tappable: the tap says why (CLAUDE.md, one look per kind of button).
   turn: () => turnIt(),
+  // Undo is the sim's own: it takes back the last tap (a path over a tree puts the tree back). The view never moves.
+  undo: () => {
+    const v = api.undo();
+    flash = { line: v.line, until: performance.now() + 1600, ok: v.ok };
+    if (v.ok) console.log(`lf-undone ${v.line}`);
+  },
   grey: (why) => {
     flash = { line: why, until: performance.now() + 1600, ok: false };
   },
@@ -309,9 +322,12 @@ const topBar = document.getElementById("top");
 const fitBars = () => {
   fitBottom();
   document.documentElement.style.setProperty("--top-h", `${topBar.offsetHeight}px`);
+  // The open tray's real height (the Stalls tray wraps to two rows on a phone), so the price line stands above it, never behind it.
+  if (trayEl.offsetHeight) document.documentElement.style.setProperty("--tray-h", `${trayEl.offsetHeight}px`);
 };
 new ResizeObserver(fitBars).observe(bottomBar);
 new ResizeObserver(fitBars).observe(topBar);
+new ResizeObserver(fitBars).observe(trayEl);
 fitBars();
 sync();
 
@@ -375,6 +391,9 @@ lf.pool = () => ({ queued: order.waiting(), working: pool.working });
 lf.perf = () => ({ frames: frameLog.frames.slice(), drawn: pool.stats.drawn, finished: pool.finished, rebuilds: order.rebuilds, queued: order.waiting(), working: pool.working, tiles: scene.stats.tiles, blits: scene.stats.groundBlits, groundRebuilds: scene.ground?.rebuilds ?? 0, groundBytes: scene.ground?.bytes ?? 0, items: scene.stats.items });
 lf.sharp = () => ({ onScreen: scene.stats.items, below: scene.stats.below, belowNames: scene.stats.belowNames });
 lf.settled = () => pool.settled();
+// Read-only: what the cache's fine pictures hold, people (the ones with a mask) against the rest, and what the last frame touched.
+lf.fineHeld = () => { const o = { peopleN: 0, peopleMB: 0, otherN: 0, otherMB: 0, shownN: 0, shownMB: 0, wornMB: 0 }; for (const e of sprites.mem.values()) { if (e.density <= 1) continue; const k = e.codes ? "people" : "other"; o[k + "N"]++; o[k + "MB"] += e.held / 1048576; if (sprites.shown.has(e.key)) { o.shownN++; o.shownMB += e.held / 1048576; } } for (const w of sprites.worn.values()) o.wornMB += w.bytes / 1048576; for (const k of Object.keys(o)) if (k.endsWith("MB")) o[k] = Math.round(o[k]); return o; };
+lf.split = () => ({ ...split, bytes: sprites.bytes, cap, inflight: sprites.inflight, fineBytes: sprites.fineBytes, worn: sprites.worn.size, drops: sprites.drops, cached: sprites.mem.size });
 lf.cost = () => sprites.cost();
 // "busy" while pictures the view wants are still on their way, "" once the last has landed (the shot scripts wait on it).
 lf.bar = () => (sprites.progress().of - sprites.blockedCount() > sprites.progress().have ? "busy" : "");
@@ -674,7 +693,10 @@ function loop() {
   ctx.setTransform(s, 0, 0, s, -view.x * s, -view.y * s);
   ctx.imageSmoothingEnabled = false;
   const t = nowS();
+  const sceneAt = performance.now();
   scene.frame(ctx, view, t, { zoom: screenZoom(camera.zoom, devicePixelRatio), detail });
+  split.sceneMs += performance.now() - sceneAt;
+  split.frames++;
   drawPopups(ctx, api.popups());
   frameCard(t);
   frameStall(t);
@@ -687,6 +709,8 @@ function loop() {
     panel.setPerf(perfRows(frameLog.now()), chartPoints(frameLog, CHART_W, CHART_H));
   }
   drawInMarks(ctx, t);
+  // Undo is grey (and its tap says why) while the sim holds nothing to take back.
+  buildBar.undo.grey(api.undoReason());
   const verdict = drawGhost(ctx, view);
   showRows(verdict);
   if (scene.firstDoneAt !== null && !q.has("noprefetch")) for (const r of prefetch.take(true, view)) pool.request(r);

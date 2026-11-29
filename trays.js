@@ -12,7 +12,8 @@ import { heldButton, onceButton } from "./bar.js";
 export const TRAYS = [
   { name: "Paths", tools: [["Walkway", 0], ["Ride queue", 9]] },
   { name: "Rides", tools: [["Carousel", 6], ["Ferris Wheel", 7], ["Pirate Ship", 8]] },
-  { name: "Stalls", tools: [["Burger Bar", 1], ["Drinks Stall", 2]] },
+  // The game's own stall names (`StallKind::name`); the tool numbers are `Tool::ALL`'s, the three new ones at its end.
+  { name: "Stalls", tools: [["Burger Bar", 1], ["Drinks Stall", 2], ["Pizza Stall", 10], ["Popcorn Stall", 11], ["Restrooms", 12]] },
   { name: "Scenery", tools: [["Bench", 3], ["Tree", 4]] },
 ];
 /** Remove holds its tool straight from the bar, with no tray. */
@@ -28,6 +29,8 @@ export const ABOUT = "About";
 export const BUILD_BAR = [...TRAYS.map((t) => t.name), REMOVE];
 /** The once button that turns what she is about to place, a quarter at a time (the R key does the same); it stands in the Rides tray. */
 export const TURN = "Turn";
+/** The once button after Remove that takes the last build back (the game's Undo: the sim's own record of the last tap). */
+export const UNDO = "Undo";
 /** What a tap on Turn says while it is grey (no ride held). */
 export const PICK_RIDE = "Pick a ride first.";
 /** The tool numbers of the three rides. */
@@ -65,7 +68,8 @@ export function tapRemove(s) {
 
 /**
  * The build bar and its trays in the DOM. `bar` holds the five buttons; `tray` holds one group of tool buttons for each tray (only
- * the open tray's group shows, and `tray` itself is hidden when none is). `taps` is `{tray(name), tool(n), remove(), turn(), grey(why)}`.
+ * the open tray's group shows, and `tray` itself is hidden when none is). `taps` is `{tray(name), tool(n), remove(), turn(), grey(why)}`, and
+ * `undo()` when the bar has Undo: a once button at the bar's end (no lamp), grey with the sim's reason when there is nothing to take back.
  * `set(state)` lights the lamps: a tray's button while it is open, the tool held, Remove while it is held.
  */
 export function makeBuildBar(doc, bar, tray, taps) {
@@ -91,12 +95,15 @@ export function makeBuildBar(doc, bar, tray, taps) {
   // Turn stays beside the rides, at the end of their tray; grey with no ride held, and its tap says why.
   const turn = onceButton(doc, TURN, () => taps.turn(), (why) => taps.grey(why));
   groups.get("Rides").append(turn);
+  // Undo acts once and holds nothing: no lamp. Grey when the sim has nothing to take back, its tap saying why; it never vanishes.
+  const undo = taps.undo ? onceButton(doc, UNDO, () => taps.undo(), (why) => taps.grey(why)) : null;
+  if (undo) bar.append(undo);
   const light = (b, on) => {
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on ? "true" : "false");
   };
   return {
-    trayButtons, toolButtons, groups, remove, turn,
+    trayButtons, toolButtons, groups, remove, turn, undo,
     set(s) {
       for (const [name, b] of trayButtons) light(b, s.open === name);
       for (const [n, b] of toolButtons) light(b, s.tool === n);

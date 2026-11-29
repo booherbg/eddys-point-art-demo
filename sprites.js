@@ -54,6 +54,18 @@ export function sketchGeometry(box, footprint = { w: 1, d: 1 }) {
   return { diamond, rect };
 }
 
+/**
+ * True when a drawable is bigger than the picture it carries (b777): the shared scratch canvas only grows, and past a small guest's
+ * own w by h it still holds the pixels of an earlier, bigger one, so such a drawable is drawn through a source rect of the picture's own
+ * size, never whole. A bitmap or a canvas of the picture's size (or one with no size) is drawn as it always was.
+ */
+function overgrown(pic, e) {
+  return pic.width > e.w || pic.height > e.h;
+}
+
+/** The share of the byte budget the crowd's worn pictures keep against pictures off screen (b778): past it they go first, within it they go last. */
+export const WORN_SHARE = 0.5;
+
 /** How many of a sprite's `h` rows show `t` seconds after it landed. */
 export function fillRows(t, h) {
   return Math.min(h, Math.max(0, Math.floor((t / FILL_SECONDS) * h)));
@@ -70,8 +82,8 @@ export class Sprites {
     this.previousStyle = null;
     /**
      * The byte budget (live forge Task 31, b582): `bytes` is everything held, the bitmaps, a person's pixels and mask, and her worn
-     * canvases. Past `cap`, `endFrame` evicts what is not on screen: worn canvases first (the cheapest to make again), then fine
-     * pictures, the oldest shown first. A 1x picture and a picture on screen (wanted this frame, or drawn as a stand-in) never go;
+     * canvases. Past `cap`, `endFrame` evicts what is not on screen: worn pictures beyond `WORN_SHARE` of the cap first (the cheapest to make again), then fine
+     * pictures, the oldest shown first, then the rest of the worn ones. A 1x picture and a picture on screen (wanted this frame, or drawn as a stand-in) never go;
      * `onEvict(name, density)` lets the order draw an evicted one again. A fine picture is asked for only while it fits under `cap`
      * with those already on their way (`wantsFine`); the ones held back are counted (`blockedCount`), never dropped silently (b581, where
      * the old cap, with nothing ever freed, left every later picture at a lower step).
@@ -100,6 +112,8 @@ export class Sprites {
     this.rows = new Map();
     /** The pictures of people in a look: `name|wear` to a drawable, made the first time she is drawn in it. */
     this.worn = new Map();
+    /** How many worn pictures have been let go (a count for the speed runs: a churning cache shows here). */
+    this.drops = 0;
     this.mem = new Map();
     /** The bytes of every picture in `mem` (the overlay's "Sprite cache"). */
     this.bytes = 0;
@@ -216,6 +230,7 @@ export class Sprites {
   /** Let go of a worn picture: out of the map and the budget, and its bitmap closed (or closed the moment it lands, if it is still on its way). */
   #dropWorn(key, w) {
     this.worn.delete(key);
+    this.drops++;
     this.bytes -= w.bytes;
     w.dropped = true;
     w.pic?.close?.();
@@ -233,12 +248,19 @@ export class Sprites {
     for (const [k, est] of this.refused) if (!this.mem.has(k) && !this.claimed.has(k)) need += est;
     const target = this.cap - this.inflight - need;
     if (this.bytes <= target) return;
-    // The worn canvases not drawn this frame first; the map is in least recently used order (`#picture` moves a used one to the end).
+    // The worn pictures not drawn this frame first, but only the ones past their share of the budget (`WORN_SHARE`): a crowd's pictures
+    // within it stay while pictures off screen go (b778: at Detail 3x big off-screen pictures filled the cap, the crowd's were let go every
+    // frame and made again about 390 times a second, against none at 2x). The map is in least recently used order (`#picture` moves a used one to the end).
+    let wornBytes = 0;
+    for (const w of this.worn.values()) wornBytes += w.bytes;
+    const share = this.cap * WORN_SHARE;
     for (const [key, w] of this.worn) {
-      if (this.bytes <= target) return;
+      if (this.bytes <= target || wornBytes <= share) break;
       if (w.used === this.frameNo) continue;
+      wornBytes -= w.bytes;
       this.#dropWorn(key, w);
     }
+    if (this.bytes <= target) return;
     // Then the fine pictures not on screen, oldest shown first (a tie, the one asked first).
     const stale = [];
     for (const [key, e] of this.mem) if (e.density > 1 && !this.touched.has(key) && !this.shown.has(key)) stale.push(e);
@@ -256,6 +278,12 @@ export class Sprites {
     if (gone.size) {
       // Her worn pictures made from an evicted one go with it.
       for (const [key, w] of this.worn) if (gone.has(key.slice(0, key.lastIndexOf("|")))) this.#dropWorn(key, w);
+    }
+    // Last, the worn pictures within their share that were not drawn this frame, when nothing else is left to let go.
+    for (const [key, w] of this.worn) {
+      if (this.bytes <= target) return;
+      if (w.used === this.frameNo) continue;
+      this.#dropWorn(key, w);
     }
   }
 
@@ -444,7 +472,9 @@ export class Sprites {
     ctx.save();
     ctx.globalAlpha = alpha;
     const k = e.density;
-    ctx.drawImage(this.#picture(e, req.wear), sx - e.ax / k, sy - e.ay / k, e.w / k, e.h / k);
+    const pic = this.#picture(e, req.wear);
+    if (overgrown(pic, e)) ctx.drawImage(pic, 0, 0, e.w, e.h, sx - e.ax / k, sy - e.ay / k, e.w / k, e.h / k);
+    else ctx.drawImage(pic, sx - e.ax / k, sy - e.ay / k, e.w / k, e.h / k);
     ctx.restore();
     return true;
   }
@@ -475,7 +505,7 @@ export class Sprites {
     if (b <= a) return;
     const top = sy - e.ay / k;
     if (k === 1) {
-      if (a === 0 && b === e.w && rows === e.h) ctx.drawImage(pic, left, top);
+      if (a === 0 && b === e.w && rows === e.h && !overgrown(pic, e)) ctx.drawImage(pic, left, top);
       else ctx.drawImage(pic, a, 0, b - a, rows, left + a, top, b - a, rows);
     } else ctx.drawImage(pic, a * k, 0, (b - a) * k, rows, left + a, top, b - a, rows / k);
   }

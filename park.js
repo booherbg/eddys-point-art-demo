@@ -44,7 +44,7 @@ export async function openPark(source, seed = 0) {
       return new Int32Array(x.memory.buffer, p, x.lf_len() * 12).slice();
     },
     /**
-     * What tool `tool` (0 to 9, `Tool::ALL`'s order) would do on tile (`tx`, `ty`) turned `turn` quarters, asked of the sim with
+     * What tool `tool` (0 to 12, `Tool::ALL`'s order) would do on tile (`tx`, `ty`) turned `turn` quarters, asked of the sim with
      * `Park::test` and never done: `{ok, cost, line, turn}` with the price in cents and the line she reads (the price, or the
      * sim's refusal).
      */
@@ -57,6 +57,16 @@ export async function openPark(source, seed = 0) {
       const r = x.lf_tool_do(tool, tx, ty, turn);
       edits++;
       return { ...verdict(r !== 0), turned: r === 2 };
+    },
+    /** Why Undo cannot act now ("Nothing to undo"), or null when it can: the sim's own `can_undo`, asked of the park and never changing it. */
+    undoReason() {
+      return x.lf_undo_test() === 1 ? null : verdict(false).line;
+    },
+    /** The Undo button: the sim takes back the last step it holds (`Park::undo`). `{ok, cost, line}`; a refusal changes nothing. */
+    undo() {
+      const ok = x.lf_undo_do() === 1;
+      edits++;
+      return verdict(ok);
     },
     /** The ghost of the tool on the tile as a draw list (`drawList`'s records), for the view. */
     ghost(tool, tx, ty, turn, v) {
