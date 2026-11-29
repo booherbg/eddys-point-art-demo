@@ -80,19 +80,27 @@ export function diamond(x, y) {
 }
 
 /**
+ * Milliseconds after a ghost is put on a tile when a tap on it still means "there", not "build".
+ * The game's guard is 0.4 s (`confirm::GUARD_SECS`).
+ */
+export const GUARD_MS = 400;
+
+/**
  * Pointer to tap or pan. A press is a tap when it lifts within `slop` screen pixels of where it landed; farther, it is a pan
- * (and a tool's tap is cancelled). The mouse's ghost follows it as it hovers; a finger's ghost shows while it is down, so she
- * sees the price before she lifts, and is gone when it lifts.
+ * (and a tool's tap is cancelled). A tap with a tool held places a ghost and spends nothing (live forge Task 34). The ghost
+ * stays until the tick builds it or she takes it back. A hover does not place one.
  */
 export class Hands {
   constructor({ slop = 8 } = {}) {
     this.slop = slop;
-    /** The held tool's number (0 to 9, `Tool::ALL`'s), or null. Holding the same one again lets it go. */
+    /** The held tool's number (0 to 12, `Tool::ALL`'s), or null. Holding the same one again lets it go. */
     this.tool = null;
-    /** A stall's turn, in quarters: what the next one is placed facing, and what a turn tap sets. */
+    /** The facing, in quarters, the next ghost starts at, and the one a waiting ghost was turned to. */
     this.turn = 0;
-    /** The tile the ghost is on, `{x, y}`, or null. */
+    /** The tile the waiting ghost is on, `{x, y}`, or null. */
     this.cursor = null;
+    /** The waiting ghost: `{tool, x, y, turn, at}`, or null. `at` is when it was put on this tile, in ms. */
+    this.wait = null;
     this.pressed = null;
     /** Every finger down now, by pointer id: `{sx, sy}`. */
     this.fingers = new Map();
@@ -104,12 +112,27 @@ export class Hands {
 
   hold(i) {
     this.tool = this.tool === i ? null : i;
-    if (this.tool === null) this.cursor = null;
+    this.wait = null;
+    this.cursor = null;
   }
 
-  /** Turns what she is about to place a quarter. A ride's pictures turn with it; a stall turns at its own tap. */
+  /** The facing the waiting ghost, or the next one, is built at. */
+  face(turn) {
+    this.turn = ((turn % 4) + 4) % 4;
+    if (this.wait) this.wait.turn = this.turn;
+  }
+
+  /** Turns what she is about to place a quarter. */
   rotate() {
-    this.turn = (this.turn + 1) % 4;
+    this.face(this.turn + 1);
+  }
+
+  /** The x: the ghost goes and the tool stays in hand. */
+  takeBack() {
+    const tool = this.tool;
+    this.wait = null;
+    this.cursor = null;
+    return tool;
   }
 
   /**
@@ -122,7 +145,6 @@ export class Hands {
     if (this.fingers.size >= 2) {
       this.lastTap = null;
       this.pressed = null;
-      this.cursor = null;
       if (!this.pinch) {
         const ids = [...this.fingers.keys()].slice(0, 2);
         this.pinch = { ids, base: this.gap(ids) };
@@ -138,7 +160,6 @@ export class Hands {
       this.lastTap = typeof p.t === "number" ? { t: p.t, sx: p.sx, sy: p.sy } : null;
     }
     this.pressed = { id: p.id, sx: p.sx, sy: p.sy, px: p.sx, py: p.sy, moved: false, touch: !!p.touch };
-    if (this.tool !== null) this.cursor = p.tile;
     return double ? { double: true } : null;
   }
 
@@ -166,18 +187,11 @@ export class Hands {
       return n ? { zoom: n } : null;
     }
     const d = this.pressed;
-    if (!d) {
-      if (!p.touch && this.tool !== null) this.cursor = p.tile;
-      return null;
-    }
+    if (!d) return null;
     if (p.id !== d.id) return null;
     if (!d.moved) {
-      if (Math.hypot(p.sx - d.sx, p.sy - d.sy) <= this.slop) {
-        if (this.tool !== null) this.cursor = p.tile;
-        return null;
-      }
+      if (Math.hypot(p.sx - d.sx, p.sy - d.sy) <= this.slop) return null;
       d.moved = true;
-      this.cursor = null;
       d.px = d.sx;
       d.py = d.sy;
     }
@@ -188,9 +202,10 @@ export class Hands {
   }
 
   /**
-   * A lift: `{tap: tile}` when it was a tap with a tool held (it builds); `{card: {x, y}}` when it was a tap with no tool held (the art pixel
-   * under it, when the press gave one as `at`: the page asks whether a guest stands there, and opens her card, art demo note 14); else null (a
-   * pan). A status card on a tap "just gets in the way" (Blaine, 2026-11-18), so only a tap on a guest opens one, and a tap on nothing does nothing.
+   * A lift: `{place: tile}` when a tap with a tool held puts the ghost down or moves it (it builds nothing); `{guard: true}` when
+   * the tap landed on that ghost inside `GUARD_MS`; `{build: {x, y, turn}}` when it landed there after the guard; `{card}` when
+   * it was a tap with no tool held; else null (a pan). A status card on a tap "just gets in the way" (Blaine, 2026-11-18), so
+   * only a tap on a guest opens one, and a tap on nothing does nothing.
    */
   up(p) {
     this.fingers.delete(p.id);
@@ -201,18 +216,26 @@ export class Hands {
     const d = this.pressed;
     if (!d || p.id !== d.id) return null;
     this.pressed = null;
-    if (d.touch) this.cursor = null;
     if (d.moved) return null;
-    if (this.tool !== null) return p.tile ? { tap: p.tile } : null;
+    if (this.tool !== null) {
+      if (!p.tile) return null;
+      const now = typeof p.t === "number" ? p.t : 0;
+      if (this.wait && this.wait.tool === this.tool && this.wait.x === p.tile.x && this.wait.y === p.tile.y) {
+        if (now - this.wait.at < GUARD_MS) return { guard: true };
+        return { build: { x: this.wait.x, y: this.wait.y, turn: this.wait.turn } };
+      }
+      this.wait = { tool: this.tool, x: p.tile.x, y: p.tile.y, turn: this.turn, at: now };
+      this.cursor = { x: p.tile.x, y: p.tile.y };
+      return { place: { x: p.tile.x, y: p.tile.y } };
+    }
     return p.at ? { card: p.at } : null;
   }
 
-  /** The pointer left the page. */
+  /** The pointer left the page. A ghost that is already waiting stays. */
   leave() {
     this.fingers.clear();
     this.pinch = null;
     this.pressed = null;
-    this.cursor = null;
   }
 }
 

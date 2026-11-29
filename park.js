@@ -58,6 +58,10 @@ export async function openPark(source, seed = 0) {
       edits++;
       return { ...verdict(r !== 0), turned: r === 2 };
     },
+    /** The next quarter a waiting ghost of `tool` would face (`lf_next_turn`). Nothing is built. */
+    nextTurn(tool, tx, ty, turn = 0) {
+      return x.lf_next_turn(tool, tx, ty, turn);
+    },
     /** Why Undo cannot act now ("Nothing to undo"), or null when it can: the sim's own `can_undo`, asked of the park and never changing it. */
     undoReason() {
       return x.lf_undo_test() === 1 ? null : verdict(false).line;

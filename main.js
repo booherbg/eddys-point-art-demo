@@ -25,6 +25,7 @@ import { drawPopups } from "./popups.js";
 import { makeCard, drawPortrait, PORTRAIT_ZOOM } from "./card.js";
 import { makeStallCard } from "./stall.js";
 import { makeWorkersPanel, snapshot, workerTaps, clearCache, due, SIZES_EVERY } from "./workers.js";
+import { makeChips, canTurn, bob, turnAnswer } from "./chips.js";
 
 const q = new URLSearchParams(location.search);
 /** The count the browser suggests (the Workers panel's Suggested and Reset), and the one the page starts with (`?workers=` overrides only that). */
@@ -116,7 +117,7 @@ function press(e) {
   const s = scale();
   const view = camera.view(canvas.width, canvas.height, pixelRatio());
   const art = { x: view.x + (e.clientX * dprNow()) / s, y: view.y + (e.clientY * dprNow()) / s };
-  return { id: e.pointerId, sx: e.clientX, sy: e.clientY, tile: tileAt(art.x, art.y), at: art, touch: e.pointerType !== "mouse" };
+  return { id: e.pointerId, sx: e.clientX, sy: e.clientY, tile: tileAt(art.x, art.y), at: art, touch: e.pointerType !== "mouse", t: performance.now() };
 }
 addEventListener("pointerdown", () => line.classList.add("gone"), { capture: true });
 let cardWait = 0;
@@ -145,7 +146,7 @@ const end = (e) => {
   const r = hands.up(press(e));
   const wasDouble = doubled;
   doubled = false;
-  if (r?.tap) build(r.tap);
+  if (r?.build) commitBuild(r.build);
   // No tool held: a tap on a guest opens her card, a moment after the lift so a double tap (the zoom) opens none. The view never moves.
   // A guest or a stall, whichever is drawn in front under the finger: its card has the bars, the crowd and Upgrade (stalls that serve Task 21).
   else if (r?.card && !wasDouble) cardWait = setTimeout(() => openTapped(api.tapAt(r.card.x, r.card.y)), 330);
@@ -155,16 +156,15 @@ canvas.addEventListener("pointercancel", (e) => {
   hands.leave();
   canvas.classList.remove("drag");
 });
-canvas.addEventListener("pointerleave", (e) => {
-  if (e.pointerType === "mouse") hands.cursor = null;
-});
-
-/** The tap: the sim's own command, free to refuse. The view stays where it is. */
-function build({ x, y }) {
-  const v = api.toolDo(hands.tool, x, y, hands.turn);
-  if (v.turned) hands.turn = v.turn;
-  flash = { line: v.line, until: performance.now() + 1600, ok: v.ok };
-  if (v.ok) console.log(`lf-built ${toolName(hands.tool)} ${x},${y} ${v.turned ? "turned" : v.line}`);
+/** The tick: the sim's own command, facing the way the ghost was turned. The view stays where it is. A refusal leaves the ghost. */
+function commitBuild({ x, y, turn }) {
+  const tool = hands.tool;
+  const v = api.toolDo(tool, x, y, turn);
+  if (v.ok) {
+    flash = { line: v.line, until: performance.now() + 1600, ok: true };
+    console.log(`lf-built ${toolName(tool)} ${x},${y} ${v.line}`);
+    hands.takeBack();
+  } else flash = null;
 }
 
 // ---- the bars: the build trays and Tools (one tray open at a time, the tool inside held), the speeds (one held) ----
@@ -174,8 +174,11 @@ const trayEl = document.getElementById("tray");
 let tray = START;
 const toolName = (t) => labelOfTool(t);
 function sync() {
+  if (tray.tool !== hands.tool) {
+    hands.wait = null;
+    hands.cursor = null;
+  }
   hands.tool = tray.tool;
-  hands.cursor = null;
   buildBar.set(tray);
   toolsButton.classList.toggle("on", tray.open === TOOLS);
   toolsButton.setAttribute("aria-pressed", tray.open === TOOLS ? "true" : "false");
@@ -205,7 +208,25 @@ const buildBar = makeBuildBar(document, document.getElementById("tools"), trayEl
     flash = { line: why, until: performance.now() + 1600, ok: false };
   },
 });
+function turnGhost() {
+  const w = hands.wait;
+  if (!w || !canTurn(w.tool)) return;
+  const n = api.nextTurn(w.tool, w.x, w.y, w.turn);
+  const answer = turnAnswer(w.turn, n);
+  if (!answer.live) {
+    chipWhy = answer.line;
+    return;
+  }
+  chipWhy = null;
+  hands.face(n);
+}
+
 function turnIt() {
+  if (hands.wait && canTurn(hands.wait.tool)) {
+    turnGhost();
+    flash = null;
+    return;
+  }
   if (!isRide(hands.tool)) return;
   hands.rotate();
   flash = null;
@@ -378,6 +399,12 @@ lf.ghostNames = (tool, x, y, turn = 0) => {
   return out;
 };
 lf.heldTurn = () => hands.turn;
+// Read-only, for the waiting-ghost shot: the ghost on its tile, or null once the tick has built it.
+lf.wait = () => (hands.wait ? { tool: hands.wait.tool, x: hands.wait.x, y: hands.wait.y, turn: hands.wait.turn } : null);
+lf.ghostTag = () => { const t = document.querySelector("#ghost .tag"); return t && !document.getElementById("ghost").classList.contains("gone") ? t.textContent : ""; };
+lf.chips = () => [...document.querySelectorAll("#ghost:not(.gone) [aria-label]")].filter((e) => !e.hidden).map((e) => e.getAttribute("aria-label"));
+lf.tip = () => (tip.classList.contains("gone") ? "" : tip.textContent);
+lf.turnGrey = () => { const b = document.querySelector('#ghost:not(.gone) [aria-label="Turn"]'); return !!(b && !b.hidden && b.classList.contains("grey")); };
 lf.detail = () => detail;
 // Read-only, for the first screen's time (Task 32): how many of its names each family holds.
 lf.firstFamilies = () => { const n = {}; for (const name of scene.first ?? []) { const f = table.entries.find((e) => e.name === name)?.family; n[f] = (n[f] || 0) + 1; } return Object.entries(n).map(([f, c]) => `${f}: ${c}`).join(", "); };
@@ -535,14 +562,38 @@ lf.guestOnScreen = () => {
 const prefetch = new Prefetch(api.barNames(), table.entries);
 const GHOST_OK = "rgba(255, 255, 255, 0.28)";
 const GHOST_NO = "rgba(214, 60, 60, 0.38)";
+/** The chip tip under a finger, cleared when the finger lifts. A grey tap's reason stays in `chipWhy`. */
+let chipTip = null;
+let chipWhy = null;
+const chips = makeChips(document, {
+  build: () => { if (hands.wait) commitBuild({ x: hands.wait.x, y: hands.wait.y, turn: hands.wait.turn }); },
+  turn: () => turnGhost(),
+  back: () => { hands.takeBack(); chipWhy = null; flash = null; },
+  grey: (why) => { chipWhy = why; },
+});
+document.body.append(chips.el);
+for (const b of chips.buttons) {
+  b.addEventListener("pointerdown", () => { chipTip = b.greyed || b.getAttribute("aria-label"); });
+  const clearTip = () => { chipTip = null; };
+  b.addEventListener("pointerup", clearTip);
+  b.addEventListener("pointercancel", clearTip);
+}
 function drawGhost(ctx, view) {
-  if (hands.tool === null || hands.cursor === null) return null;
-  const { x, y } = hands.cursor;
-  const { verdict: v, rec } = api.held(hands.tool, x, y, hands.turn, view);
-  const d = diamond(x, y);
+  const g = hands.wait;
+  if (!g || g.tool !== hands.tool) {
+    chips.hide();
+    chipWhy = null;
+    return null;
+  }
+  const offer = canTurn(g.tool);
+  const answer = turnAnswer(g.turn, offer ? api.nextTurn(g.tool, g.x, g.y, g.turn) : g.turn);
+  if (answer.live) chipWhy = null;
+  const lift = bob(performance.now());
+  const { verdict: v, rec } = api.held(g.tool, g.x, g.y, g.turn, view);
+  const d = diamond(g.x, g.y);
   ctx.save();
   ctx.beginPath();
-  d.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+  d.forEach(([px, py], i) => (i ? ctx.lineTo(px, py + lift) : ctx.moveTo(px, py + lift)));
   ctx.closePath();
   ctx.fillStyle = v.ok ? GHOST_OK : GHOST_NO;
   ctx.fill();
@@ -553,10 +604,15 @@ function drawGhost(ctx, view) {
   if (v.ok) {
     for (let o = 0; o + RECORD <= rec.length; o += RECORD) {
       const e = table.entries[rec[o]];
-      sprites.ghost(ctx, { name: e.name, family: e.family, x: rec[o + 1], y: rec[o + 2] }, rec[o + 1], rec[o + 2]);
+      sprites.ghost(ctx, { name: e.name, family: e.family, x: rec[o + 1], y: rec[o + 2] }, rec[o + 1], rec[o + 2] + lift);
     }
   }
-  return v;
+  const root = getComputedStyle(document.documentElement);
+  const top = parseFloat(root.getPropertyValue("--top-h")) || 48;
+  const bottom = parseFloat(root.getPropertyValue("--bottom-h")) || 58;
+  const trayH = trayEl.classList.contains("gone") ? 0 : parseFloat(root.getPropertyValue("--tray-h")) || 0;
+  chips.place(lf.screenOf(g.x, g.y), v, performance.now() - g.at, offer, answer.live, { width: innerWidth, height: innerHeight, top, bottom: bottom + trayH });
+  return null;
 }
 
 /**
@@ -654,11 +710,12 @@ function showRows(verdict) {
   const l = queueRow(pool.waiting);
   if (l !== shownQueue) loadEl.textContent = shownQueue = l;
   let words = "";
-  if (verdict) words = verdict.line;
-  else if (flash && performance.now() < flash.until) words = flash.line;
+  if (chipTip) words = chipTip;
+  else if (hands.wait && chipWhy) words = chipWhy;
+  else if (!hands.wait && flash && performance.now() < flash.until) words = flash.line;
   tip.textContent = words;
   tip.classList.toggle("gone", !words);
-  tip.classList.toggle("no", !!verdict && !verdict.ok);
+  tip.classList.toggle("no", false);
 }
 
 await pool.ready;
