@@ -12,7 +12,19 @@ import { spriteKey, MAX_STEP, lookOf } from "./detail.js";
 
 const STYLES = ["classic", "soft", "toybox"];
 const lookKey = lookOf;
-const cacheKey = (style, name, density = 1) => spriteKey(`${lookKey(style)}\0${name}`, density);
+const keyMemo = new Map();
+/**
+ * The cache's key for `name` in `style` at `density`: built once and handed out again (b770: a fresh string a sprite a frame, hundreds a
+ * frame, was about 100 ms a second at 2x; a kept string also keeps its hash, so each map lookup skips hashing it).
+ */
+export const cacheKey = (style, name, density = 1) => {
+  let byName = keyMemo.get(style);
+  if (!byName) keyMemo.set(style, (byName = new Map()));
+  let byDensity = byName.get(name);
+  if (!byDensity) byName.set(name, (byDensity = []));
+  const d = density > 1 ? density : 1;
+  return byDensity[d] ?? (byDensity[d] = spriteKey(`${lookKey(style)}\0${name}`, d));
+};
 
 export const INK = "#2A1C3E";
 /** The pale sheet the box is drawn on (the palette's paper tone), so the pencil shows on any ground. */
@@ -52,7 +64,7 @@ export class Sprites {
    * `ask(req)`: how a sprite is requested (the pool's `request`). `boxes`: name -> `[w, h, ax, ay]`, the size the sketch
    * is drawn from before the picture exists.
    */
-  constructor({ ask, boxes = {}, style = "classic@day", rowOf = null, makeWorn = null, cap = Infinity, onEvict = () => {} }) {
+  constructor({ ask, boxes = {}, style = "classic@day", rowOf = null, makeWorn = null, drawNow = null, cap = Infinity, onEvict = () => {} }) {
     this.ask = ask;
     this.style = style;
     this.previousStyle = null;
@@ -83,6 +95,8 @@ export class Sprites {
     /** `rowOf(wear)`: a wear's palette row (64 texels of four bytes), and `makeWorn(rgba, w, h)`: a drawable of pixels. Without both a person is drawn as the forge drew her. */
     this.rowOf = rowOf;
     this.makeWorn = makeWorn;
+    /** `drawNow(rgba, w, h)`: a drawable of the pixels for this frame only (one shared scratch canvas, drawn at once), so a guest is never drawn in clothes that are not hers while her bitmap is on its way. */
+    this.drawNow = drawNow;
     this.rows = new Map();
     /** The pictures of people in a look: `name|wear` to a drawable, made the first time she is drawn in it. */
     this.worn = new Map();
@@ -199,6 +213,16 @@ export class Sprites {
     this.#trim();
   }
 
+  /** Let go of a worn picture: out of the map and the budget, and its bitmap closed (or closed the moment it lands, if it is still on its way). */
+  #dropWorn(key, w) {
+    this.worn.delete(key);
+    this.bytes -= w.bytes;
+    w.dropped = true;
+    w.pic?.close?.();
+    w.pic = null;
+    w.pixels = null;
+  }
+
   #use(e) {
     if (e) e.used = this.frameNo;
   }
@@ -213,8 +237,7 @@ export class Sprites {
     for (const [key, w] of this.worn) {
       if (this.bytes <= target) return;
       if (w.used === this.frameNo) continue;
-      this.worn.delete(key);
-      this.bytes -= w.bytes;
+      this.#dropWorn(key, w);
     }
     // Then the fine pictures not on screen, oldest shown first (a tie, the one asked first).
     const stale = [];
@@ -232,7 +255,7 @@ export class Sprites {
     }
     if (gone.size) {
       // Her worn pictures made from an evicted one go with it.
-      for (const [key, w] of this.worn) if (gone.has(key.slice(0, key.lastIndexOf("|")))) (this.worn.delete(key), (this.bytes -= w.bytes));
+      for (const [key, w] of this.worn) if (gone.has(key.slice(0, key.lastIndexOf("|")))) this.#dropWorn(key, w);
     }
   }
 
@@ -249,10 +272,7 @@ export class Sprites {
       this.onEvict(e.name, e.density, e.style);
     }
     for (const [key, w] of [...this.worn]) {
-      if (gone.has(key.slice(0, key.lastIndexOf("|")))) {
-        this.worn.delete(key);
-        this.bytes -= w.bytes;
-      }
+      if (gone.has(key.slice(0, key.lastIndexOf("|")))) this.#dropWorn(key, w);
     }
     // The pool cancels what was drawing at this step: a reserve for a picture no one may ask for again ends too (the view asks again,
     // and reserves again, for what it still wants).
@@ -333,29 +353,44 @@ export class Sprites {
   /** What to draw for sprite `e` worn by `wear` (-1 or undefined: the forge's own look): the picture in her look, made once. */
   #picture(e, wear) {
     if (wear === undefined || wear < 0 || !e.codes || !this.rowOf || !this.makeWorn) return e.bitmap;
-    const key = `${e.key}|${wear}`;
+    // The picture's key in this look, built once on the cached entry (a string a guest a frame was part of b770's cost).
+    const key = ((e.wornKeys ??= [])[wear] ??= `${e.key}|${wear}`);
     const kept = this.worn.get(key);
     if (kept) {
       // Used again: to the end of the map (least recently used first), and marked for this frame.
       this.worn.delete(key);
       kept.used = this.frameNo;
       this.worn.set(key, kept);
-      return kept.pic;
+      if (kept.pic) return kept.pic;
+      return kept.pixels && this.drawNow ? this.drawNow(kept.pixels, e.w, e.h) : e.bitmap;
     }
     // Her clothes' row is graded for the picture's look too, so a guest wears Sunset's cast like everything round her.
     const rowKey = `${e.style}|${wear}`;
     let row = this.rows.get(rowKey);
     if (!row) this.rows.set(rowKey, (row = grade(Uint8ClampedArray.from(this.rowOf(wear)), e.style)));
-    const pic = this.makeWorn(paint(e.rgba, e.codes, row), e.w, e.h);
+    const pixels = paint(e.rgba, e.codes, row);
+    const made = this.makeWorn(pixels, e.w, e.h);
     if (this.worn.size >= WORN_CAP) {
       const [oldest, w] = this.worn.entries().next().value;
-      this.worn.delete(oldest);
-      this.bytes -= w.bytes;
+      this.#dropWorn(oldest, w);
     }
     const bytes = e.w * e.h * 4;
-    this.worn.set(key, { pic, bytes, used: this.frameNo });
+    const w = { pic: null, bytes, used: this.frameNo, dropped: false };
+    this.worn.set(key, w);
     this.bytes += bytes;
-    return pic;
+    if (made && typeof made.then === "function") {
+      // A bitmap lands a moment later (`createImageBitmap` is async); until it does the guest wears the forge's own look, never a blank.
+      // One dropped before it landed is closed as it lands, and a failed one is forgotten so the next frame makes it again.
+      // Until it does, each frame draws her pixels from the shared scratch canvas (`drawNow`), her own clothes from the first frame.
+      if (this.drawNow) w.pixels = pixels;
+      made.then(
+        (pic) => (w.dropped ? pic?.close?.() : ((w.pic = pic), (w.pixels = null))),
+        () => { if (!w.dropped && this.worn.get(key) === w) this.#dropWorn(key, w); },
+      );
+      return w.pixels ? this.drawNow(pixels, e.w, e.h) : e.bitmap;
+    }
+    w.pic = made;
+    return made;
   }
 
   /**

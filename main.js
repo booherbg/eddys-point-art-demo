@@ -9,7 +9,7 @@ import { openArtStore } from "./store.js";
 import { Pool, detectWorkerCount } from "./pool.js";
 import { cacheCap, screenZoom, densityFor } from "./detail.js";
 import { Sprites } from "./sprites.js";
-import { canvasMaker } from "./recolor.js";
+import { bitmapMaker, scratchPainter } from "./recolor.js";
 import { grade, parseLook } from "./grade.js";
 import { fpsRow, prepRows, wasmMemoryRow, jsHeapRow, jsHeapBytes, spriteCacheRow, spritesDrawnRow, spritesCachedRow, onScreenRow, queueRow, tickSegments, tickFilled, Backlog, DrawClock } from "./stats.js";
 import { FrameLog, perfRows, chartPoints } from "./perf.js";
@@ -69,7 +69,7 @@ const atlas = new GroundAtlases({
 const order = new Order({ boxes: table.boxes });
 // The picture cache's byte budget (Task 31, b582): 150 MB on every device (item 11), `?cache=<MB>` for another, `?cache=0` for none.
 const cap = cacheCap({ param: q.get("cache") });
-const sprites = new Sprites({ ask: (r) => pool.request(r), boxes: table.boxes, cap, style: look(), onEvict: (name, d, style) => order.forget(name, d, style), rowOf: (id) => api.wearRow(id), makeWorn: canvasMaker(document) });
+const sprites = new Sprites({ ask: (r) => pool.request(r), boxes: table.boxes, cap, style: look(), onEvict: (name, d, style) => order.forget(name, d, style), rowOf: (id) => api.wearRow(id), makeWorn: bitmapMaker(), drawNow: scratchPainter(document) });
 const pool = new Pool({
   module: forgeModule,
   count: workers,
