@@ -8,6 +8,7 @@
 // scene asks the pool for those names and no others.
 
 import { MAX_ZOOM, densityFor, fineDensity } from "./detail.js";
+import { GuestTrace } from "./guest-trace.js";
 
 export const TILE_W = 64;
 export const TILE_H = 32;
@@ -24,6 +25,15 @@ export const VOID = 255;
 export const ATLAS_TILES = 44;
 const NO_CLIP_FROM = -2147483648;
 const NO_CLIP_TO = 2147483647;
+const GUEST_DRAW_RANK = { nothing: 0, hidden: 1, placeholder: 2, scratch: 3, worn: 4, fine: 5 };
+
+function noteGuest(guests, raw, kind, reason, poseMissing = false) {
+  if (raw === undefined || raw === -1) return;
+  const id = raw < -1 ? -2 - raw : raw;
+  if (raw < -1) { kind = "hidden"; poseMissing = false; }
+  const prior = guests.get(id);
+  if (!prior || GUEST_DRAW_RANK[kind] > GUEST_DRAW_RANK[prior[1]]) guests.set(id, [id, kind, reason, poseMissing]);
+}
 
 /** `name family w h ax ay` a line to `{entries, boxes}`: `entries[id]`, and `boxes[name] = [w, h, ax, ay]` for the sketch. */
 export function parseTable(text) {
@@ -132,6 +142,15 @@ export class Scene {
     this.first = null;
     this.firstDoneAt = null;
     this.sketched = new Set();
+    this.guestTrace = null;
+  }
+
+  /** Turn the optional per-guest draw diagnostic on or off. */
+  traceGuests(on) {
+    this.guestTrace = on ? new GuestTrace() : null;
+    this.api.traceGuests?.(on);
+    this.sprites.traceGuests = !!on;
+    this.sprites.traceSeen = on ? new Set() : null;
   }
 
   /**
@@ -152,6 +171,7 @@ export class Scene {
     this.stats.listMs = performance.now() - listAt;
     const asked = new Set();
     const shownNames = [];
+    const guests = this.guestTrace ? new Map() : null;
     // A ride none of whose frames is in memory yet shows its stand-in box. Her riders (the sprites of its footprint that are not
     // the ride's own frame) wait for that ride's picture, so none floats over the box (b574); another ride's riders do not wait
     // for it (Task 23b: each ride is boxed or not on its own).
@@ -180,13 +200,22 @@ export class Scene {
         const k = nearestEarlier((f) => this.sprites.has(`${base}${f}`), frame, count);
         if (k !== null) req = { ...req, name: `${base}${k}`, frame: undefined, density: this.#density(`${base}${k}`) };
       }
-      if (frame < 0 && boxed.has(rec[o + 11]) && (fw > 1 || fd > 1) && /^guest_|_front\d+$/.test(e.name)) continue;
+      if (frame < 0 && boxed.has(rec[o + 11]) && (fw > 1 || fd > 1) && /^guest_|_front\d+$/.test(e.name)) {
+        if (guests) noteGuest(guests, rec.guestIds?.[o / RECORD], "nothing", "ride picture unavailable");
+        continue;
+      }
       shownNames.push(e.name);
       this.stats.items++;
       // `below`: the sprites this frame draws at a step under the one asked (a stand-in, or a sketch), the read of "every sprite draws at the step".
       if ((this.sprites.densityOf?.(req.name, req.density) ?? req.density) < req.density) { this.stats.below++; if (this.stats.belowNames.length < 40 && !this.stats.belowNames.includes(req.name)) this.stats.belowNames.push(req.name); }
       if (!this.sprites.draw(ctx, req, x, y, now, clip) && !this.sprites.has(req.name)) this.sketched.add(req.name);
+      if (guests) {
+        const kind = this.sprites.traceKind ?? "nothing";
+        const reason = this.sprites.traceReason ?? "no picture";
+        noteGuest(guests, rec.guestIds?.[o / RECORD], kind, this.sprites.tracePoseMissing ? `${reason}: ${req.name}` : reason, this.sprites.tracePoseMissing);
+      }
     }
+    if (guests) this.guestTrace.frame([...guests.values()]);
     this.#firstScreen(shownNames, now);
     this.sprites.endFrame?.();
   }

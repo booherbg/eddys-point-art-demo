@@ -389,8 +389,12 @@ export class Sprites {
       this.worn.delete(key);
       kept.used = this.frameNo;
       this.worn.set(key, kept);
-      if (kept.pic) return kept.pic;
-      return kept.pixels && this.drawNow ? this.drawNow(kept.pixels, e.w, e.h) : e.bitmap;
+      if (kept.pic) { if (this.traceGuests) this.traceKind = "worn"; return kept.pic; }
+      if (kept.pixels && this.drawNow) {
+        if (this.traceGuests) this.traceKind = "scratch";
+        return this.drawNow(kept.pixels, e.w, e.h);
+      }
+      return e.bitmap;
     }
     // Her clothes' row is graded for the picture's look too, so a guest wears Sunset's cast like everything round her.
     const rowKey = `${e.style}|${wear}`;
@@ -415,9 +419,14 @@ export class Sprites {
         (pic) => (w.dropped ? pic?.close?.() : ((w.pic = pic), (w.pixels = null))),
         () => { if (!w.dropped && this.worn.get(key) === w) this.#dropWorn(key, w); },
       );
-      return w.pixels ? this.drawNow(pixels, e.w, e.h) : e.bitmap;
+      if (w.pixels) {
+        if (this.traceGuests) this.traceKind = "scratch";
+        return this.drawNow(pixels, e.w, e.h);
+      }
+      return e.bitmap;
     }
     w.pic = made;
+    if (this.traceGuests) this.traceKind = "worn";
     return made;
   }
 
@@ -428,28 +437,46 @@ export class Sprites {
    * view column: it is drawn in slices, each in its place among the things round it), or null for all of it.
    */
   draw(ctx, req, sx, sy, now, clip = null) {
+    if (this.traceGuests) { this.traceKind = "fine"; this.traceReason = null; this.tracePoseMissing = false; }
     const style = req.style || this.style;
     const d = req.density > 1 ? req.density : 1;
     const key = cacheKey(style, req.name, d);
     this.touched.add(key);
     const e = this.#best(req.name, d, style);
+    if (e && this.traceGuests) this.traceSeen?.add(req.name);
     if (e) this.shown.add(e.key);
     if (!e) {
       // Nothing drawn at any step: the game's size first (it stands in for every finer one), then the fine one.
       this.ask({ ...req, style, density: 1 });
       if (this.wantsFine(req.name, d, style)) this.ask({ ...req, style, density: d });
       this.sketched.add(key);
-      const old = this.#fallback(req.name, style, d);
-      if (old) this.#blit(ctx, old, this.#picture(old, req.wear), sx, sy, old.h, clip);
-      else this.#sketch(ctx, req, sx, sy, now, clip);
+      const old = this.#fallback(req.name, style, d) || this.#guestFallback(req.name, style, d);
+      if (this.traceGuests && req.name.startsWith("guest_") && (!old || old.name !== req.name)) {
+        this.tracePoseMissing = true;
+        this.traceReason = this.traceSeen?.has(req.name) ? "picture let go" : "no picture yet";
+      }
+      if (old) {
+        this.shown.add(old.key);
+        this.#blit(ctx, old, this.#picture(old, req.wear), sx, sy, old.h, clip);
+      }
+      else {
+        if (req.name.startsWith("guest_")) {
+          if (this.traceGuests) { this.traceKind = "placeholder"; this.traceReason = this.traceSeen?.has(req.name) ? "picture let go" : "no picture yet"; }
+          this.#guestPlaceholder(ctx, req, sx, sy, clip);
+        } else {
+          if (this.traceGuests) { this.traceKind = "nothing"; this.traceReason = "no picture yet"; }
+          this.#sketch(ctx, req, sx, sy, now, clip);
+        }
+      }
       return false;
     }
     if (e.density < d && this.wantsFine(req.name, d, style)) this.ask({ ...req, style, density: d });
     const t = now - e.at;
-    if (e.fill && t < FILL_SECONDS) {
+    if (e.fill && t < FILL_SECONDS && !req.name.startsWith("guest_")) {
       const rows = fillRows(t, e.h);
       const old = this.#fallback(req.name, style, d);
       if (old) this.#blit(ctx, old, this.#picture(old, req.wear), sx, sy, old.h, clip);
+      else if (rows === 0 && this.traceGuests) { this.traceKind = "nothing"; this.traceReason = "picture filling"; }
       this.#sketch(ctx, req, sx, sy, now, clip);
       if (rows > 0) this.#blit(ctx, e, this.#picture(e, req.wear), sx, sy, rows, clip);
       return false;
@@ -489,6 +516,22 @@ export class Sprites {
     return null;
   }
 
+  /** A guest keeps a cached pose facing the same way while her requested pose is drawn. */
+  #guestFallback(name, style, d) {
+    const match = /^guest_(?:s0|eat_s0|eatp_s0|hold_s0)_d([0-3])(?:_|$)/.exec(name);
+    if (!match) return null;
+    const base = `guest_s0_d${match[1]}_`;
+    // A seated guest must not stand up through her bench while her eating pose is prepared.
+    const poses = name.includes("_sit") ? ["sit", "sit_hold", "sit_eat"] : ["stand", "w0", "w1", "w2", "w3", "stand1"];
+    for (const pose of poses) {
+      const candidate = base + pose;
+      if (candidate === name) continue;
+      const e = this.#best(candidate, d, style) || this.#fallback(candidate, style, d);
+      if (e) return e;
+    }
+    return null;
+  }
+
   /**
    * The top `rows` (texels) of the picture, in the columns `clip` allows (art pixels). A picture of density `k` is drawn `1/k` of its
    * size with its anchor `1/k` of the way in, so one art pixel is `k` texels of it.
@@ -508,6 +551,34 @@ export class Sprites {
       if (a === 0 && b === e.w && rows === e.h && !overgrown(pic, e)) ctx.drawImage(pic, left, top);
       else ctx.drawImage(pic, a, 0, b - a, rows, left + a, top, b - a, rows);
     } else ctx.drawImage(pic, a * k, 0, (b - a) * k, rows, left + a, top, b - a, rows / k);
+  }
+
+  // A small pencil person, placed within the requested pose's own box and anchor. It is not a forged pose.
+  #guestPlaceholder(ctx, req, sx, sy, clip) {
+    const b = this.boxes[req.name] || [12, 24, 6, 22];
+    const [w, h, ax, ay] = b;
+    const rowKey = `${req.style || this.style}|${req.wear}`;
+    let row = this.rows.get(rowKey);
+    if (!row && req.wear >= 0 && this.rowOf) this.rows.set(rowKey, (row = grade(Uint8ClampedArray.from(this.rowOf(req.wear)), req.style || this.style)));
+    const color = (slot, fallback) => {
+      const i = (1 + slot * 11 + 5) * 4;
+      return row && row[i + 3] ? `rgb(${row[i]}, ${row[i + 1]}, ${row[i + 2]})` : fallback;
+    };
+    const left = sx - ax, top = sy - ay;
+    const seated = /_sit|^guest_ride_/.test(req.name);
+    ctx.save();
+    if (clip) { ctx.beginPath(); ctx.rect(clip[0], sy - 4096, clip[1] - clip[0], 8192); ctx.clip(); }
+    ctx.fillStyle = color(0, PAPER);
+    ctx.fillRect(left + w * .35, top + h * .05, w * .3, h * .25);
+    ctx.fillStyle = color(2, INK);
+    ctx.fillRect(left + w * .25, top + h * .3, w * .5, h * .4);
+    ctx.fillStyle = color(3, INK);
+    if (seated) ctx.fillRect(left + w * .25, top + h * .7, w * .65, h * .18);
+    else {
+      ctx.fillRect(left + w * .28, top + h * .7, w * .18, h * .3);
+      ctx.fillRect(left + w * .54, top + h * .7, w * .18, h * .3);
+    }
+    ctx.restore();
   }
 
   #sketch(ctx, req, sx, sy, now, clip = null) {

@@ -25,6 +25,7 @@ export async function openPark(source, seed = 0) {
   let ticks = 0;
   let held = null;
   let heldRuns = 0;
+  let traceGuests = false;
   return {
     /** The map's width and height in tiles. */
     size: { w: W, h: H },
@@ -41,8 +42,13 @@ export async function openPark(source, seed = 0) {
      */
     drawList(v) {
       const p = x.lf_draw_list(v.x, v.y, v.w, v.h);
-      return new Int32Array(x.memory.buffer, p, x.lf_len() * 12).slice();
+      const n = x.lf_len();
+      const records = new Int32Array(x.memory.buffer, p, n * 12).slice();
+      if (traceGuests) records.guestIds = new Int32Array(x.memory.buffer, x.lf_guest_ids(), n).slice();
+      return records;
     },
+    /** Optional diagnostic IDs, aligned with draw-list records; off during ordinary play. */
+    traceGuests(on) { traceGuests = !!on; x.lf_trace_guests(+traceGuests); },
     /**
      * What tool `tool` (0 to 12, `Tool::ALL`'s order) would do on tile (`tx`, `ty`) turned `turn` quarters, asked of the sim with
      * `Park::test` and never done: `{ok, cost, line, turn}` with the price in cents and the line she reads (the price, or the

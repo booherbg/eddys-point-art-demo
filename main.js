@@ -420,7 +420,11 @@ lf.sharp = () => ({ onScreen: scene.stats.items, below: scene.stats.below, below
 lf.settled = () => pool.settled();
 // Read-only: what the cache's fine pictures hold, people (the ones with a mask) against the rest, and what the last frame touched.
 lf.fineHeld = () => { const o = { peopleN: 0, peopleMB: 0, otherN: 0, otherMB: 0, shownN: 0, shownMB: 0, wornMB: 0 }; for (const e of sprites.mem.values()) { if (e.density <= 1) continue; const k = e.codes ? "people" : "other"; o[k + "N"]++; o[k + "MB"] += e.held / 1048576; if (sprites.shown.has(e.key)) { o.shownN++; o.shownMB += e.held / 1048576; } } for (const w of sprites.worn.values()) o.wornMB += w.bytes / 1048576; for (const k of Object.keys(o)) if (k.endsWith("MB")) o[k] = Math.round(o[k]); return o; };
-lf.split = () => ({ ...split, bytes: sprites.bytes, cap, inflight: sprites.inflight, fineBytes: sprites.fineBytes, worn: sprites.worn.size, drops: sprites.drops, cached: sprites.mem.size });
+lf.traceGuests = (on) => scene.traceGuests(on);
+if (q.has("traceGuests")) scene.traceGuests(true);
+lf.split = () => ({ ...split, bytes: sprites.bytes, cap, inflight: sprites.inflight, fineBytes: sprites.fineBytes, worn: sprites.worn.size, drops: sprites.drops, cached: sprites.mem.size,
+  guests: scene.guestTrace ? { last: scene.guestTrace.last, totals: scene.guestTrace.totals, longest: scene.guestTrace.longest,
+    longestWithoutPose: scene.guestTrace.longestWithoutPose, longestAllMissing: scene.guestTrace.longestAllMissing, minPlaced: scene.guestTrace.minPlaced, longestEmpty: scene.guestTrace.longestEmpty } : null });
 lf.cost = () => sprites.cost();
 // "busy" while pictures the view wants are still on their way, "" once the last has landed (the shot scripts wait on it).
 lf.bar = () => (sprites.progress().of - sprites.blockedCount() > sprites.progress().have ? "busy" : "");
